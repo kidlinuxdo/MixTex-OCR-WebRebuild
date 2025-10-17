@@ -60,12 +60,40 @@ const convertAlign = ref(false)
 const currentFile = ref(null)
 
 // API配置
-const API_BASE = 'http://localhost:8000'
+const API_BASE = inject('apiBase', 'http://localhost:8000')
+const MODEL_UNAVAILABLE_CODE = 'MODEL_UNAVAILABLE'
+
+const buildBackendErrorMessage = (detail) => {
+  if (!detail) {
+    return { message: '', code: '' }
+  }
+
+  if (typeof detail === 'string') {
+    return { message: detail, code: '' }
+  }
+
+  const lines = []
+  if (detail.message) {
+    lines.push(detail.message)
+  }
+  if (detail.reason) {
+    lines.push(`原因：${detail.reason}`)
+  }
+  if (detail.suggestion) {
+    lines.push(`建议：${detail.suggestion}`)
+  }
+
+  return {
+    message: lines.filter(Boolean).join('\n\n') || detail.toString(),
+    code: detail.code || ''
+  }
+}
 
 // 获取父组件的方法
 const addResult = inject('addResult', null)
 const showGlobalLoading = inject('showGlobalLoading', null)
 const hideGlobalLoading = inject('hideGlobalLoading', null)
+const backendHealthy = inject('backendHealthy', null)
 
 // 处理粘贴事件
 const handlePaste = async (event) => {
@@ -155,9 +183,11 @@ const recognizeImage = async (file) => {
     showGlobalLoading('正在识别图片中的数学公式...')
   }
 
+  let progressInterval = null
+
   try {
     // 模拟进度
-    const progressInterval = setInterval(() => {
+    progressInterval = setInterval(() => {
       if (loadingProgress.value < 90) {
         loadingProgress.value += 10
       }
@@ -178,24 +208,45 @@ const recognizeImage = async (file) => {
       }
     })
 
-    clearInterval(progressInterval)
     loadingProgress.value = 100
 
     if (response.data.success) {
       const result = response.data.latex
       ElMessage.success('识别成功')
+
+      if (backendHealthy) {
+        backendHealthy.value = true
+      }
       
       // 添加到父组件的结果列表
       if (addResult) {
         addResult(imageUrl.value, result)
       }
     } else {
-      ElMessage.error(response.data.message || '识别失败')
+      const fallbackMessage = response.data.message || '识别失败'
+      ElMessage.error(fallbackMessage)
     }
     
   } catch (error) {
-    ElMessage.error('请求失败: ' + (error.response?.data?.detail || error.message))
+    console.error('Recognition request failed', error)
+    const detail = error?.response?.data?.detail
+    const { message, code } = buildBackendErrorMessage(detail)
+
+    if (code === MODEL_UNAVAILABLE_CODE) {
+      if (backendHealthy) {
+        backendHealthy.value = false
+      }
+      const displayMessage = message || 'MixTeX 模型当前不可用。'
+      await ElMessageBox.alert(displayMessage, '模型不可用', { type: 'error' })
+    } else {
+      const fallback = message || error.message || '请求失败'
+      ElMessage.error(`请求失败: ${fallback}`)
+    }
   } finally {
+    if (progressInterval) {
+      clearInterval(progressInterval)
+    }
+
     isProcessing.value = false
     loadingProgress.value = 0
     

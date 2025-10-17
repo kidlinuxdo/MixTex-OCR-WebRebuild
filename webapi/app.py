@@ -9,6 +9,7 @@ from transformers import RobertaTokenizer, ViTImageProcessor
 import onnxruntime as ort
 import base64
 import logging
+from typing import Optional, Union
 
 # 配置日志
 logging.basicConfig(level=logging.INFO)
@@ -16,9 +17,20 @@ logger = logging.getLogger(__name__)
 
 # 模型路径配置
 MODEL_PATHS = [os.path.abspath("../model")]
+REQUIRED_MODEL_FILES = [
+    "encoder_model.onnx",
+    "decoder_model_merged.onnx",
+    "tokenizer.json",
+    "vocab.json",
+]
+MODEL_UNAVAILABLE_CODE = "MODEL_UNAVAILABLE"
+MODEL_ERROR_HINT = (
+    "Ensure the model directory contains encoder_model.onnx, decoder_model_merged.onnx, tokenizer.json, and vocab.json, then call /reload_model once the files are available."
+)
 
 # 全局变量
 model = None
+last_model_error: Optional[str] = None
 
 app = FastAPI(title="MixTeX OCR API", version="1.0.0")
 
@@ -34,30 +46,61 @@ app.add_middleware(
 
 def find_valid_model_path():
     """查找有效的模型路径"""
+    errors = []
     for path in MODEL_PATHS:
-        if os.path.exists(path):
-            required_files = [
-                os.path.join(path, "encoder_model.onnx"),
-                os.path.join(path, "decoder_model_merged.onnx"),
-                os.path.join(path, "tokenizer.json"),
-                os.path.join(path, "vocab.json"),
-            ]
+        if not os.path.exists(path):
+            errors.append(f"{path} (path not found)")
+            continue
 
-            if all(os.path.exists(f) for f in required_files):
-                return path
-    return None
+        missing = [
+            filename
+            for filename in REQUIRED_MODEL_FILES
+            if not os.path.exists(os.path.join(path, filename))
+        ]
+
+        if not missing:
+            return path
+
+        errors.append(f"{path} (missing files: {', '.join(missing)})")
+
+    if errors:
+        error_message = "; ".join(errors)
+    else:
+        error_message = ", ".join(MODEL_PATHS)
+    raise FileNotFoundError(
+        "No valid model directory found. Checked paths: "
+        f"{error_message}."
+    )
+
+
+def record_model_error(error: Union[Exception, str]):
+    """记录模型加载错误信息，并附加操作建议"""
+    global last_model_error
+    reason = str(error).strip()
+    if reason and not reason.endswith("."):
+        reason = f"{reason}."
+    if reason:
+        last_model_error = reason
+    else:
+        last_model_error = "An unknown error occurred while loading the model."
+
+
+def get_model_unavailable_detail(action: str):
+    """构建模型不可用时的错误详情"""
+    reason = last_model_error or "The MixTeX model has not been loaded yet."
+    return {
+        "code": MODEL_UNAVAILABLE_CODE,
+        "message": f"Unable to {action} because the MixTeX model is unavailable.",
+        "reason": reason,
+        "suggestion": MODEL_ERROR_HINT,
+    }
 
 
 def load_model():
     """加载ONNX模型"""
-    global model
+    global model, last_model_error
     try:
         valid_path = find_valid_model_path()
-
-        if valid_path is None:
-            raise Exception(
-                "找不到有效的模型文件，请确保onnx文件夹包含完整的模型文件。"
-            )
 
         logger.info(f"Loading model from: {valid_path}")
 
@@ -70,17 +113,22 @@ def load_model():
         logger.info(f"Feature extractor do_resize: {feature_extractor.do_resize}")
         logger.info(f"Feature extractor do_normalize: {feature_extractor.do_normalize}")
 
-        encoder_session = ort.InferenceSession(f"{valid_path}/encoder_model.onnx")
+        encoder_session = ort.InferenceSession(
+            os.path.join(valid_path, "encoder_model.onnx")
+        )
         decoder_session = ort.InferenceSession(
-            f"{valid_path}/decoder_model_merged.onnx"
+            os.path.join(valid_path, "decoder_model_merged.onnx")
         )
 
         model = (tokenizer, feature_extractor, encoder_session, decoder_session)
+        last_model_error = None
         logger.info("Model loaded successfully!")
         return True
 
     except Exception as e:
         logger.error(f"Model loading failed: {e}")
+        model = None
+        record_model_error(e)
         return False
 
 
@@ -156,7 +204,8 @@ def base64_to_image(base64_string):
 def mixtex_inference(image, max_length=512, use_dollars=False, convert_align=False):
     """执行LaTeX推理"""
     if model is None:
-        return "模型未加载", False
+        reason = last_model_error or "模型未加载"
+        return f"{reason} {MODEL_ERROR_HINT}".strip(), False
 
     tokenizer, feature_extractor, encoder_session, decoder_session = model
 
@@ -252,7 +301,9 @@ def mixtex_inference(image, max_length=512, use_dollars=False, convert_align=Fal
 async def startup_event():
     """启动时加载模型"""
     if not load_model():
-        logger.error("Failed to load model during startup")
+        logger.error(
+            "Failed to load model during startup: %s", last_model_error
+        )
 
 
 @app.get("/")
@@ -263,7 +314,20 @@ async def root():
 @app.get("/health")
 async def health_check():
     """健康检查接口"""
-    return {"status": "healthy", "model_loaded": model is not None}
+    model_loaded = model is not None
+    response = {
+        "status": "healthy" if model_loaded else "degraded",
+        "model_loaded": model_loaded,
+    }
+    if not model_loaded:
+        response.update(
+            {
+                "code": MODEL_UNAVAILABLE_CODE,
+                "model_error": last_model_error,
+                "suggestion": MODEL_ERROR_HINT,
+            }
+        )
+    return response
 
 
 @app.post("/predict")
@@ -274,7 +338,10 @@ async def predict(
 ):
     """图片转数学公式接口"""
     if not model:
-        raise HTTPException(status_code=500, detail="Model not loaded")
+        raise HTTPException(
+            status_code=503,
+            detail=get_model_unavailable_detail("process the uploaded image"),
+        )
 
     # 检查文件类型
     if not file.content_type.startswith("image/"):
@@ -308,7 +375,10 @@ async def predict_base64(
 ):
     """基于base64的图片转数学公式接口"""
     if not model:
-        raise HTTPException(status_code=500, detail="Model not loaded")
+        raise HTTPException(
+            status_code=503,
+            detail=get_model_unavailable_detail("process the base64-encoded image"),
+        )
 
     try:
         # 转换base64为图片
@@ -339,7 +409,10 @@ async def predict_clipboard(
 ):
     """处理剪贴板图片粘贴的接口"""
     if not model:
-        raise HTTPException(status_code=500, detail="Model not loaded")
+        raise HTTPException(
+            status_code=503,
+            detail=get_model_unavailable_detail("process the clipboard image"),
+        )
 
     try:
         # 转换base64为图片
@@ -400,14 +473,21 @@ async def get_statistics():
 async def reload_model():
     """重新加载模型"""
     try:
-        success = load_model()
-        if success:
+        if load_model():
             return {"success": True, "message": "模型重新加载成功"}
-        else:
-            raise HTTPException(status_code=500, detail="模型重新加载失败")
+        raise HTTPException(
+            status_code=503,
+            detail=get_model_unavailable_detail("reload the model"),
+        )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Model reload error: {e}")
-        raise HTTPException(status_code=500, detail=f"Model reload failed: {str(e)}")
+        record_model_error(e)
+        raise HTTPException(
+            status_code=503,
+            detail=get_model_unavailable_detail("reload the model"),
+        )
 
 
 if __name__ == "__main__":

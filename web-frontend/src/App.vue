@@ -115,18 +115,22 @@
 </template>
 
 <script setup>
-import { ref, computed, provide } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ref, computed, provide, onMounted } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import axios from 'axios'
 import { Upload, Document, CopyDocument, Close } from '@element-plus/icons-vue'
 import ClipboardUpload from './components/ClipboardUpload.vue'
 import GlobalLoading from './components/GlobalLoading.vue'
 import AboutPopup from './components/AboutPopup.vue'
+
+const API_BASE = 'http://localhost:8000'
 
 // 响应式数据
 const currentResult = ref(null)
 const clipboardUploadRef = ref(null)
 const globalLoadingRef = ref(null)
 const aboutPopupRef = ref(null)
+const isBackendHealthy = ref(true)
 
 // 计算属性
 const hasCurrentImage = computed(() => currentResult.value !== null)
@@ -157,7 +161,7 @@ const submitFeedback = async (result, feedback) => {
       formData.append('image_data', result.imageUrl)
     }
 
-    const response = await fetch('http://localhost:8000/feedback', {
+    const response = await fetch(`${API_BASE}/feedback`, {
       method: 'POST',
       body: formData
     })
@@ -169,6 +173,52 @@ const submitFeedback = async (result, feedback) => {
     }
   } catch (error) {
     ElMessage.error('反馈提交失败')
+  }
+}
+
+const checkBackendHealth = async () => {
+  try {
+    const { data } = await axios.get(`${API_BASE}/health`)
+
+    if (!data.model_loaded) {
+      isBackendHealthy.value = false
+      const messages = []
+      if (data.model_error) {
+        messages.push(data.model_error)
+      }
+      if (data.suggestion) {
+        messages.push(`建议：${data.suggestion}`)
+      }
+      const message = messages.length
+        ? messages.join('\n\n')
+        : 'MixTeX 模型当前不可用。'
+      await ElMessageBox.alert(message, '模型不可用', { type: 'error' })
+    } else {
+      isBackendHealthy.value = true
+    }
+  } catch (error) {
+    isBackendHealthy.value = false
+    console.error('Health check failed', error)
+    const detail = error?.response?.data?.detail
+    let reason = ''
+
+    if (detail) {
+      if (typeof detail === 'string') {
+        reason = detail
+      } else if (typeof detail === 'object') {
+        reason = detail.reason || detail.message || ''
+      }
+    }
+
+    if (!reason) {
+      reason = error.message || '无法连接到服务器。'
+    }
+
+    await ElMessageBox.alert(
+      `无法连接到后端服务：${reason}`,
+      '服务不可用',
+      { type: 'error' }
+    )
   }
 }
 
@@ -212,7 +262,13 @@ const hideGlobalLoading = () => {
   }
 }
 
+onMounted(() => {
+  checkBackendHealth()
+})
+
 // 提供给子组件
+provide('apiBase', API_BASE)
+provide('backendHealthy', isBackendHealthy)
 provide('addResult', addResult)
 provide('showGlobalLoading', showGlobalLoading)
 provide('hideGlobalLoading', hideGlobalLoading)
