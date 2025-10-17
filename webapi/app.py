@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image
 import io
 import os
+from pathlib import Path
 import re
 import numpy as np
 from transformers import RobertaTokenizer, ViTImageProcessor
@@ -15,7 +16,12 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # 模型路径配置
-MODEL_PATHS = [os.path.abspath("../model")]
+REQUIRED_MODEL_FILES = (
+    "encoder_model.onnx",
+    "decoder_model_merged.onnx",
+    "tokenizer.json",
+    "vocab.json",
+)
 
 # 全局变量
 model = None
@@ -32,56 +38,141 @@ app.add_middleware(
 )
 
 
-def find_valid_model_path():
-    """查找有效的模型路径"""
-    for path in MODEL_PATHS:
-        if os.path.exists(path):
-            required_files = [
-                os.path.join(path, "encoder_model.onnx"),
-                os.path.join(path, "decoder_model_merged.onnx"),
-                os.path.join(path, "tokenizer.json"),
-                os.path.join(path, "vocab.json"),
-            ]
+def get_candidate_model_dirs():
+    """获取模型目录候选列表"""
+    candidates = []
+    env_dir = os.environ.get("MIXTEX_MODEL_DIR")
+    if env_dir:
+        candidates.append(Path(env_dir).expanduser())
+    repo_model_dir = Path(__file__).resolve().parent.parent / "model"
+    candidates.append(repo_model_dir)
 
-            if all(os.path.exists(f) for f in required_files):
-                return path
-    return None
+    unique_candidates = []
+    seen_paths = set()
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            resolved = candidate
+        key = str(resolved)
+        if key not in seen_paths:
+            unique_candidates.append(resolved)
+            seen_paths.add(key)
+    return unique_candidates
+
+
+def validate_model_dir(path):
+    """验证模型目录是否包含必需文件且可读"""
+    issues = []
+    try:
+        if not path.exists():
+            issues.append(f"Model directory does not exist: {path}")
+            return False, issues
+        if not path.is_dir():
+            issues.append(f"Model directory is not a folder: {path}")
+            return False, issues
+    except OSError as exc:
+        issues.append(f"Unable to access model directory {path}: {exc}")
+        return False, issues
+
+    for filename in REQUIRED_MODEL_FILES:
+        file_path = path / filename
+        try:
+            if not file_path.exists():
+                issues.append(f"Missing required file: {file_path}")
+                continue
+            if not file_path.is_file():
+                issues.append(f"Required file is not a regular file: {file_path}")
+                continue
+            if not os.access(file_path, os.R_OK):
+                issues.append(f"File is not readable (permission denied): {file_path}")
+        except OSError as exc:
+            issues.append(f"Unable to inspect required file {file_path}: {exc}")
+    return len(issues) == 0, issues
 
 
 def load_model():
     """加载ONNX模型"""
     global model
-    try:
-        valid_path = find_valid_model_path()
 
-        if valid_path is None:
-            raise Exception(
-                "找不到有效的模型文件，请确保onnx文件夹包含完整的模型文件。"
+    candidates = get_candidate_model_dirs()
+    attempted_dirs = []
+
+    for candidate in candidates:
+        attempted_dirs.append(candidate)
+        logger.info(f"Attempting to load model from: {candidate}")
+
+        is_valid, issues = validate_model_dir(candidate)
+        if not is_valid:
+            for issue in issues:
+                logger.warning(issue)
+            continue
+
+        try:
+            tokenizer = RobertaTokenizer.from_pretrained(candidate)
+        except PermissionError as exc:
+            logger.error(
+                f"Permission denied while loading tokenizer from {candidate}: {exc}"
             )
+            continue
+        except Exception as exc:
+            logger.error(f"Failed to load tokenizer from {candidate}: {exc}")
+            continue
 
-        logger.info(f"Loading model from: {valid_path}")
+        try:
+            feature_extractor = ViTImageProcessor.from_pretrained(candidate)
+        except PermissionError as exc:
+            logger.error(
+                f"Permission denied while loading image processor from {candidate}: {exc}"
+            )
+            continue
+        except Exception as exc:
+            logger.error(f"Failed to load image processor from {candidate}: {exc}")
+            continue
 
-        tokenizer = RobertaTokenizer.from_pretrained(valid_path)
-        feature_extractor = ViTImageProcessor.from_pretrained(valid_path)
+        encoder_path = candidate / "encoder_model.onnx"
+        decoder_path = candidate / "decoder_model_merged.onnx"
 
-        # 打印feature_extractor的配置信息
+        try:
+            encoder_session = ort.InferenceSession(str(encoder_path))
+        except PermissionError as exc:
+            logger.error(
+                f"Permission denied while opening encoder model at {encoder_path}: {exc}"
+            )
+            continue
+        except Exception as exc:
+            logger.error(
+                f"Failed to initialize encoder session from {encoder_path}: {exc}"
+            )
+            continue
+
+        try:
+            decoder_session = ort.InferenceSession(str(decoder_path))
+        except PermissionError as exc:
+            logger.error(
+                f"Permission denied while opening decoder model at {decoder_path}: {exc}"
+            )
+            continue
+        except Exception as exc:
+            logger.error(
+                f"Failed to initialize decoder session from {decoder_path}: {exc}"
+            )
+            continue
+
+        model = (tokenizer, feature_extractor, encoder_session, decoder_session)
+        logger.info(f"Model loaded successfully from: {candidate}")
         logger.info(f"Feature extractor config: {feature_extractor}")
         logger.info(f"Feature extractor size: {feature_extractor.size}")
         logger.info(f"Feature extractor do_resize: {feature_extractor.do_resize}")
         logger.info(f"Feature extractor do_normalize: {feature_extractor.do_normalize}")
-
-        encoder_session = ort.InferenceSession(f"{valid_path}/encoder_model.onnx")
-        decoder_session = ort.InferenceSession(
-            f"{valid_path}/decoder_model_merged.onnx"
-        )
-
-        model = (tokenizer, feature_extractor, encoder_session, decoder_session)
-        logger.info("Model loaded successfully!")
         return True
 
-    except Exception as e:
-        logger.error(f"Model loading failed: {e}")
-        return False
+    attempted_text = ", ".join(str(path) for path in attempted_dirs) or "<none>"
+    logger.error(
+        "Model loading failed. Attempted directories: %s",
+        attempted_text,
+    )
+    return False
 
 
 def pad_image(img, out_size=(448, 448)):
