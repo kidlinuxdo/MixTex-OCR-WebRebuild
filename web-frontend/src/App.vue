@@ -8,7 +8,10 @@
       <el-header class="app-header">
         <div class="header-content">
           <div class="header-left">
-            <h1>MixTeX OCR</h1>
+            <div class="header-brand">
+              <img src="/ocr-tex-logo.svg" alt="OCR Tex logo" class="logo" />
+              <h1>OCR Tex</h1>
+            </div>
           </div>
         </div>
       </el-header>
@@ -98,7 +101,7 @@
       <el-footer class="app-footer">
         <div class="footer-content">
           <div class="footer-left">
-            <span>基于 MixTeX 模型 | 支持数学公式识别</span>
+            <span>基于 OCR Tex 模型 | 支持数学公式识别</span>
           </div>
           <div class="footer-right">
             <el-button type="text" size="small" @click="showAbout">
@@ -247,6 +250,17 @@ provide('hideGlobalLoading', hideGlobalLoading)
   justify-content: space-between;
   align-items: center;
   padding: 20px 30px;
+}
+
+.header-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.header-left .logo {
+  height: 36px;
+  width: auto;
 }
 
 .header-left h1 {
