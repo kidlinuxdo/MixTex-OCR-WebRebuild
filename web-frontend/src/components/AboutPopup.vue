@@ -3,11 +3,11 @@
     <div v-if="visible" class="about-popup-overlay" @click.self="close">
       <div class="about-popup-container">
         <div class="about-popup-header">
-          <h2>关于 MixTeX OCR</h2>
+          <h2>关于 OCR Tex</h2>
           <button class="close-button" @click="close">&times;</button>
         </div>
         <div class="about-popup-content">
-          <h3>MixTeX OCR 网页版</h3>
+          <h3>OCR Tex 网页版</h3>
           <!-- <p><strong>主要功能：</strong></p>
           <ul>
             <li>📋 剪贴板图片粘贴识别</li>
@@ -19,7 +19,7 @@
           <ul>
             <li>前端：Vue 3 + Element Plus</li>
             <li>后端：FastAPI</li>
-            <li>模型：MixTeX 模型</li>
+            <li>模型：OCR Tex 模型</li>
           </ul>
           <p><strong>网站版重构者：Hipeace</strong></p>
         </div>

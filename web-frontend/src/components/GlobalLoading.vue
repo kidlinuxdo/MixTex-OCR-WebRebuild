@@ -3,12 +3,12 @@
     <div v-if="visible" class="global-loading-overlay">
       <div class="loading-container">
         <div class="loading-letters">
-          <span class="letter">M</span>
-          <span class="letter">i</span>
-          <span class="letter">x</span>
+          <span class="letter">O</span>
+          <span class="letter">C</span>
+          <span class="letter">R</span>
           <span class="letter">T</span>
           <span class="letter">e</span>
-          <span class="letter">X</span>
+          <span class="letter">x</span>
         </div>
         <div class="loading-text">{{ text }}</div>
       </div>
