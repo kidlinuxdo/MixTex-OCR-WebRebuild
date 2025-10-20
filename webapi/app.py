@@ -14,13 +14,32 @@ import logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# 模型路径配置
-MODEL_PATHS = [os.path.abspath("../model")]
+# 模型路径配置，支持 OCR_TEX_MODEL_DIR 和 MIXTEX_MODEL_DIR，默认为 ../model
+DEFAULT_MODEL_PATH = os.path.abspath("../model")
+
+
+def build_model_paths():
+    candidates = []
+    ocr_tex_dir = os.getenv("OCR_TEX_MODEL_DIR")
+    mixtex_dir = os.getenv("MIXTEX_MODEL_DIR")
+    for p in (ocr_tex_dir, mixtex_dir, DEFAULT_MODEL_PATH):
+        if p:
+            absp = os.path.abspath(os.path.expanduser(p))
+            if absp not in candidates:
+                candidates.append(absp)
+    return candidates
+
+
+MODEL_PATHS = build_model_paths()
 
 # 全局变量
 model = None
 
-app = FastAPI(title="MixTeX OCR API", version="1.0.0")
+app = FastAPI(
+    title="OCR Tex API",
+    description="OCR Tex: REST API for converting math images to LaTeX using ONNX Runtime-backed models",
+    version="1.0.0",
+)
 
 # 配置CORS
 app.add_middleware(
@@ -34,7 +53,9 @@ app.add_middleware(
 
 def find_valid_model_path():
     """查找有效的模型路径"""
-    for path in MODEL_PATHS:
+    paths = build_model_paths()
+    logger.info(f"OCR Tex model search paths: {paths}")
+    for path in paths:
         if os.path.exists(path):
             required_files = [
                 os.path.join(path, "encoder_model.onnx"),
@@ -56,10 +77,10 @@ def load_model():
 
         if valid_path is None:
             raise Exception(
-                "找不到有效的模型文件，请确保onnx文件夹包含完整的模型文件。"
+                "找不到有效的模型文件。请确保模型目录包含完整的模型文件。可以通过环境变量 OCR_TEX_MODEL_DIR 或 MIXTEX_MODEL_DIR 指定模型路径，或将模型放在默认目录 ../model。"
             )
 
-        logger.info(f"Loading model from: {valid_path}")
+        logger.info(f"Loading OCR Tex model from: {valid_path}")
 
         tokenizer = RobertaTokenizer.from_pretrained(valid_path)
         feature_extractor = ViTImageProcessor.from_pretrained(valid_path)
@@ -76,7 +97,7 @@ def load_model():
         )
 
         model = (tokenizer, feature_extractor, encoder_session, decoder_session)
-        logger.info("Model loaded successfully!")
+        logger.info("OCR Tex model loaded successfully!")
         return True
 
     except Exception as e:
@@ -252,18 +273,18 @@ def mixtex_inference(image, max_length=512, use_dollars=False, convert_align=Fal
 async def startup_event():
     """启动时加载模型"""
     if not load_model():
-        logger.error("Failed to load model during startup")
+        logger.error("Failed to load OCR Tex model during startup")
 
 
 @app.get("/")
 async def root():
-    return {"message": "MixTeX OCR API is running"}
+    return {"message": "OCR Tex API is running"}
 
 
 @app.get("/health")
 async def health_check():
     """健康检查接口"""
-    return {"status": "healthy", "model_loaded": model is not None}
+    return {"status": "healthy", "model_loaded": model is not None, "service": "OCR Tex API"}
 
 
 @app.post("/predict")
@@ -402,9 +423,9 @@ async def reload_model():
     try:
         success = load_model()
         if success:
-            return {"success": True, "message": "模型重新加载成功"}
+            return {"success": True, "message": "OCR Tex 模型重新加载成功"}
         else:
-            raise HTTPException(status_code=500, detail="模型重新加载失败")
+            raise HTTPException(status_code=500, detail="OCR Tex 模型重新加载失败")
     except Exception as e:
         logger.error(f"Model reload error: {e}")
         raise HTTPException(status_code=500, detail=f"Model reload failed: {str(e)}")
